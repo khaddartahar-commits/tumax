@@ -1,6 +1,7 @@
 package com.tumax.app
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -13,8 +14,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -25,8 +31,10 @@ class MainActivity : ComponentActivity() {
         val engine = TerminalEngine(applicationContext)
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                TerminalScreen(engine)
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    TerminalScreen(engine)
+                }
             }
         }
     }
@@ -36,10 +44,13 @@ class MainActivity : ComponentActivity() {
 fun TerminalScreen(engine: TerminalEngine) {
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
+
     var input by remember { mutableStateOf("") }
     var output by remember {
         mutableStateOf(
-            "tumax [Version 1.0.0]\n" +
+            "tumax [Version 1.0.1]\n" +
             "Type 'help' | 'search <query>' | 'search-tools <keyword>'\n" +
             "=====================================================\n"
         )
@@ -67,6 +78,28 @@ fun TerminalScreen(engine: TerminalEngine) {
             .background(Color(0xFF0D1117))
             .padding(12.dp)
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            OutlinedButton(
+                onClick = {
+                    clipboardManager.setText(AnnotatedString(output))
+                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                }
+            ) {
+                Text("Copy", fontFamily = FontFamily.Monospace)
+            }
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = { output = "" }
+            ) {
+                Text("Clear", fontFamily = FontFamily.Monospace)
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
         Text(
             text = output,
             color = Color(0xFF58A6FF),
