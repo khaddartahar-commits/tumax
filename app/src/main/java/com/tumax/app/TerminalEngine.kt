@@ -16,6 +16,39 @@ class TerminalEngine(private val context: Context) {
     private val workDir = File(context.filesDir, "tumax").apply { mkdirs() }
     private val binDir = File(workDir, "bin").apply { mkdirs() }
     private val downloadsDir = File(workDir, "downloads").apply { mkdirs() }
+    private val historyFile = File(workDir, "history.txt")
+
+    private val historyList: MutableList<String> = loadHistory()
+
+    private fun loadHistory(): MutableList<String> {
+        if (!historyFile.exists()) return mutableListOf()
+        return historyFile.readLines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .takeLast(200)
+            .toMutableList()
+    }
+
+    fun getHistory(): List<String> = historyList.toList()
+
+    fun recordCommand(cmd: String) {
+        val trimmed = cmd.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("!")) return
+        if (historyList.lastOrNull() != trimmed) {
+            historyList.add(trimmed)
+            if (historyList.size > 200) historyList.removeAt(0)
+            historyFile.writeText(historyList.joinToString("\n") + "\n")
+        }
+    }
+
+    fun resolveHistoryShortcut(input: String): String? {
+        val trimmed = input.trim()
+        if (!trimmed.startsWith("!")) return null
+        val token = trimmed.removePrefix("!").trim()
+        if (token.equals("!", ignoreCase = true)) return historyList.lastOrNull()
+        val idx = token.toIntOrNull() ?: return null
+        return historyList.getOrNull(idx - 1)
+    }
 
     suspend fun execute(rawInput: String): String {
         val input = rawInput.trim()
@@ -27,10 +60,12 @@ class TerminalEngine(private val context: Context) {
 
         return when (cmd) {
             "help" -> helpText()
-            "ver" -> "tumax [Version 1.0.0] - Android CMD, Launcher & Tool Explorer"
+            "ver" -> "tumax [Version 1.0.3] - Android CMD, Launcher & Tool Explorer"
             "pwd" -> workDir.absolutePath
             "dir", "ls" -> listFiles(workDir)
             "tools" -> listTools()
+            "history" -> formatHistory(arg)
+            "history-clear" -> clearHistory()
             "systeminfo" -> systemInfo()
             "type", "cat" -> readFile(arg)
             "del", "rm" -> deleteFile(arg)
@@ -38,6 +73,13 @@ class TerminalEngine(private val context: Context) {
             "open" -> openTarget(arg)
             "search" -> InternetSearch.searchWeb(arg)
             "search-tools" -> InternetSearch.searchGitHubTools(arg)
+            "termux-tools" -> {
+                val partsArg = arg.split(Regex("\\s+")).filter { it.isNotBlank() }
+                val lastNum = partsArg.lastOrNull()?.toIntOrNull()
+                val page = lastNum ?: 1
+                val q = if (lastNum != null) partsArg.dropLast(1).joinToString(" ") else arg
+                InternetSearch.searchTermuxTopic(q, page)
+            }
             "curl" -> fetchUrl(arg)
             "wget", "download" -> downloadFile(arg, downloadsDir)
             "install-tool" -> installTool(arg)
@@ -46,12 +88,32 @@ class TerminalEngine(private val context: Context) {
         }
     }
 
+    private fun formatHistory(arg: String): String {
+        if (historyList.isEmpty()) return "(history is empty)"
+        val limit = arg.toIntOrNull()?.coerceAtLeast(1) ?: historyList.size
+        val startIndex = (historyList.size - limit).coerceAtLeast(0)
+        return buildString {
+            appendLine("=== Command History ===")
+            for (i in startIndex until historyList.size) {
+                appendLine("${i + 1}: ${historyList[i]}")
+            }
+            appendLine("Tip: use '!<number>' or '!!' to re-run.")
+        }.trimEnd()
+    }
+
+    private fun clearHistory(): String {
+        historyList.clear()
+        if (historyFile.exists()) historyFile.delete()
+        return "History cleared."
+    }
+
     private fun helpText() = """
         === tumax Commands ===
         System     : help | ver | pwd | dir | systeminfo | cls
+        History    : history [n] | history-clear | !<n> | !!
         Files      : type <file> | del <file> | echo <text>
         Launch     : open <url|wifi>
-        Search     : search <query> | search-tools <keyword>
+        Search     : search <query> | search-tools <keyword> | termux-tools [query] [page]
         Web/Tools  : curl <url> | wget <url> [name] | install-tool <url> <name> | tools
         Shell      : sh <cmd>
     """.trimIndent()

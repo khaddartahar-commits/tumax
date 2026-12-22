@@ -48,22 +48,46 @@ fun TerminalScreen(engine: TerminalEngine) {
     val context = LocalContext.current
 
     var input by remember { mutableStateOf("") }
+    var historyCursor by remember { mutableIntStateOf(-1) }
     var output by remember {
         mutableStateOf(
-            "tumax [Version 1.0.1]\n" +
-            "Type 'help' | 'search <query>' | 'search-tools <keyword>'\n" +
+            "tumax [Version 1.0.3]\n" +
+            "Type 'help' | 'history' | 'termux-tools'\n" +
             "=====================================================\n"
         )
     }
 
+    fun moveHistory(delta: Int) {
+        val list = engine.getHistory()
+        if (list.isEmpty()) return
+        val nextCursor = when {
+            historyCursor == -1 && delta < 0 -> list.lastIndex
+            historyCursor == -1 -> -1
+            else -> (historyCursor + delta).coerceIn(-1, list.lastIndex)
+        }
+        historyCursor = nextCursor
+        input = if (nextCursor in list.indices) list[nextCursor] else ""
+    }
+
     fun submit() {
-        val cmd = input.trim()
-        if (cmd.isEmpty()) return
+        val raw = input.trim()
+        if (raw.isEmpty()) return
         input = ""
+        historyCursor = -1
+
+        val resolved = engine.resolveHistoryShortcut(raw)
+        if (raw.startsWith("!") && resolved == null) {
+            output += "\nC:\\tumax> $raw\nHistory entry not found.\n"
+            return
+        }
+        val cmd = resolved ?: raw
+
         if (cmd.equals("cls", ignoreCase = true) || cmd.equals("clear", ignoreCase = true)) {
             output = ""
             return
         }
+
+        engine.recordCommand(cmd)
         output += "\nC:\\tumax> $cmd\n"
         scope.launch {
             val result = engine.execute(cmd)
@@ -80,21 +104,30 @@ fun TerminalScreen(engine: TerminalEngine) {
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            OutlinedButton(
-                onClick = {
-                    clipboardManager.setText(AnnotatedString(output))
-                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+            Row {
+                OutlinedButton(onClick = { moveHistory(-1) }) {
+                    Text("Prev", fontFamily = FontFamily.Monospace)
                 }
-            ) {
-                Text("Copy", fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.width(6.dp))
+                OutlinedButton(onClick = { moveHistory(1) }) {
+                    Text("Next", fontFamily = FontFamily.Monospace)
+                }
             }
-            Spacer(Modifier.width(8.dp))
-            OutlinedButton(
-                onClick = { output = "" }
-            ) {
-                Text("Clear", fontFamily = FontFamily.Monospace)
+            Row {
+                OutlinedButton(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(output))
+                        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("Copy", fontFamily = FontFamily.Monospace)
+                }
+                Spacer(Modifier.width(6.dp))
+                OutlinedButton(onClick = { output = "" }) {
+                    Text("Clear", fontFamily = FontFamily.Monospace)
+                }
             }
         }
 
@@ -116,7 +149,10 @@ fun TerminalScreen(engine: TerminalEngine) {
         Row(modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
                 value = input,
-                onValueChange = { input = it },
+                onValueChange = {
+                    input = it
+                    historyCursor = -1
+                },
                 placeholder = { Text("Enter command...", fontFamily = FontFamily.Monospace) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),

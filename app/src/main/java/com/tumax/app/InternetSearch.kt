@@ -52,6 +52,53 @@ object InternetSearch {
         }
     }
 
+    suspend fun searchTermuxTopic(query: String = "", page: Int = 1): String = withContext(Dispatchers.IO) {
+        return@withContext try {
+            val baseQuery = if (query.isBlank()) "topic:termux-tool" else "${query.trim()} topic:termux-tool"
+            val encoded = URLEncoder.encode(baseQuery, "UTF-8")
+            val safePage = page.coerceAtLeast(1)
+            val url = URL("https://api.github.com/search/repositories?q=$encoded&sort=stars&per_page=15&page=$safePage")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "tumax-android")
+            }
+
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.readText().orEmpty()
+            conn.disconnect()
+
+            if (code !in 200..299) {
+                return@withContext "GitHub API Error ($code)"
+            }
+
+            val root = JSONObject(body)
+            val total = root.optInt("total_count", 0)
+            val items = root.optJSONArray("items") ?: return@withContext "No termux-tool repos found."
+
+            buildString {
+                appendLine("=== GitHub topic:termux-tool (total: $total, page: $safePage) ===")
+                for (i in 0 until items.length()) {
+                    val item = items.getJSONObject(i)
+                    val fullName = item.optString("full_name")
+                    val stars = item.optInt("stargazers_count")
+                    val lang = item.optString("language", "N/A")
+                    val desc = item.optString("description", "No description").take(110)
+                    val urlRepo = item.optString("html_url")
+                    appendLine("${i + 1}. $fullName (★ $stars | $lang)")
+                    appendLine("   $desc")
+                    appendLine("   $urlRepo")
+                }
+                appendLine("Next page: termux-tools $query ${safePage + 1}".trim())
+            }.trimEnd()
+        } catch (e: Exception) {
+            "termux-tool search failed: ${e.message}"
+        }
+    }
+
     suspend fun searchWeb(query: String): String = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext "Usage: search <query>"
         return@withContext try {
