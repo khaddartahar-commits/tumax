@@ -5,13 +5,598 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build:
+  update-and-build:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Write complete Tumax source files
+        run: |
+          mkdir -p app/src/main/java/com/tumax/app
+
+          cat << 'EOF' > app/src/main/java/com/tumax/app/InternetSearch.kt
+          package com.tumax.app
+
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.net.URLEncoder
+
+          object InternetSearch {
+
+              suspend fun searchGitHubTools(query: String): String = withContext(Dispatchers.IO) {
+                  if (query.isBlank()) return@withContext "Usage: search-tools <keyword>"
+                  return@withContext try {
+                      val encoded = URLEncoder.encode(query, "UTF-8")
+                      val url = URL("https://api.github.com/search/repositories?q=$encoded&sort=stars&per_page=8")
+                      val conn = (url.openConnection() as HttpURLConnection).apply {
+                          requestMethod = "GET"
+                          connectTimeout = 10000
+                          readTimeout = 10000
+                          setRequestProperty("Accept", "application/vnd.github+json")
+                          setRequestProperty("User-Agent", "tumax-android")
+                      }
+
+                      val code = conn.responseCode
+                      val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                          ?.bufferedReader()?.readText().orEmpty()
+                      conn.disconnect()
+
+                      if (code !in 200..299) {
+                          return@withContext "GitHub API Error ($code)"
+                      }
+
+                      val items = JSONObject(body).optJSONArray("items")
+                          ?: return@withContext "No tools found."
+
+                      buildString {
+                          appendLine("=== GitHub Tool Results: $query ===")
+                          for (i in 0 until items.length()) {
+                              val item = items.getJSONObject(i)
+                              val name = item.optString("full_name")
+                              val stars = item.optInt("stargazers_count")
+                              val desc = item.optString("description", "No description").take(120)
+                              val htmlUrl = item.optString("html_url")
+                              appendLine("${i + 1}. $name (★ $stars)")
+                              appendLine("   $desc")
+                              appendLine("   $htmlUrl")
+                          }
+                      }.trimEnd()
+                  } catch (e: Exception) {
+                      "Search failed: ${e.message}"
+                  }
+              }
+
+              suspend fun searchTermuxTopic(query: String = "", page: Int = 1): String = withContext(Dispatchers.IO) {
+                  return@withContext try {
+                      val baseQuery = if (query.isBlank()) "topic:termux-tool" else "${query.trim()} topic:termux-tool"
+                      val encoded = URLEncoder.encode(baseQuery, "UTF-8")
+                      val safePage = page.coerceAtLeast(1)
+                      val url = URL("https://api.github.com/search/repositories?q=$encoded&sort=stars&per_page=15&page=$safePage")
+                      val conn = (url.openConnection() as HttpURLConnection).apply {
+                          requestMethod = "GET"
+                          connectTimeout = 10000
+                          readTimeout = 10000
+                          setRequestProperty("Accept", "application/vnd.github+json")
+                          setRequestProperty("User-Agent", "tumax-android")
+                      }
+
+                      val code = conn.responseCode
+                      val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                          ?.bufferedReader()?.readText().orEmpty()
+                      conn.disconnect()
+
+                      if (code !in 200..299) {
+                          return@withContext "GitHub API Error ($code)"
+                      }
+
+                      val root = JSONObject(body)
+                      val total = root.optInt("total_count", 0)
+                      val items = root.optJSONArray("items") ?: return@withContext "No termux-tool repos found."
+
+                      buildString {
+                          appendLine("=== GitHub topic:termux-tool (total: $total, page: $safePage) ===")
+                          for (i in 0 until items.length()) {
+                              val item = items.getJSONObject(i)
+                              val fullName = item.optString("full_name")
+                              val stars = item.optInt("stargazers_count")
+                              val lang = item.optString("language", "N/A")
+                              val desc = item.optString("description", "No description").take(110)
+                              val urlRepo = item.optString("html_url")
+                              appendLine("${i + 1}. $fullName (★ $stars | $lang)")
+                              appendLine("   $desc")
+                              appendLine("   $urlRepo")
+                          }
+                          appendLine("Next page: termux-tools $query ${safePage + 1}".trim())
+                      }.trimEnd()
+                  } catch (e: Exception) {
+                      "termux-tool search failed: ${e.message}"
+                  }
+              }
+
+              suspend fun searchWeb(query: String): String = withContext(Dispatchers.IO) {
+                  if (query.isBlank()) return@withContext "Usage: search <query>"
+                  return@withContext try {
+                      val encoded = URLEncoder.encode(query, "UTF-8")
+                      val url = URL("https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1")
+                      val conn = (url.openConnection() as HttpURLConnection).apply {
+                          requestMethod = "GET"
+                          connectTimeout = 10000
+                          readTimeout = 10000
+                          setRequestProperty("User-Agent", "tumax-android")
+                      }
+                      val body = conn.inputStream.bufferedReader().readText()
+                      conn.disconnect()
+
+                      val json = JSONObject(body)
+                      val abstractText = json.optString("AbstractText")
+                      val abstractUrl = json.optString("AbstractURL")
+                      val related = json.optJSONArray("RelatedTopics")
+
+                      buildString {
+                          appendLine("=== Web Search: $query ===")
+                          if (abstractText.isNotBlank()) {
+                              appendLine(abstractText)
+                              if (abstractUrl.isNotBlank()) appendLine("Source: $abstractUrl")
+                          }
+                          if (related != null && related.length() > 0) {
+                              appendLine("\n--- Related ---")
+                              var count = 0
+                              for (i in 0 until related.length()) {
+                                  val obj = related.optJSONObject(i) ?: continue
+                                  val text = obj.optString("Text")
+                                  val firstUrl = obj.optString("FirstURL")
+                                  if (text.isNotBlank()) {
+                                      appendLine("* ${text.take(140)}")
+                                      if (firstUrl.isNotBlank()) appendLine("  $firstUrl")
+                                      count++
+                                      if (count >= 5) break
+                                  }
+                              }
+                          }
+                          if (abstractText.isBlank() && (related == null || related.length() == 0)) {
+                              appendLine("No instant answer found. Try: search-tools $query")
+                          }
+                      }.trimEnd()
+                  } catch (e: Exception) {
+                      "Web search failed: ${e.message}"
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/tumax/app/TerminalEngine.kt
+          package com.tumax.app
+
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.provider.Settings
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          class TerminalEngine(private val context: Context) {
+
+              private val workDir = File(context.filesDir, "tumax").apply { mkdirs() }
+              private val binDir = File(workDir, "bin").apply { mkdirs() }
+              private val downloadsDir = File(workDir, "downloads").apply { mkdirs() }
+              private val historyFile = File(workDir, "history.txt")
+
+              private val historyList: MutableList<String> = loadHistory()
+
+              private fun loadHistory(): MutableList<String> {
+                  if (!historyFile.exists()) return mutableListOf()
+                  return historyFile.readLines()
+                      .map { it.trim() }
+                      .filter { it.isNotEmpty() }
+                      .takeLast(200)
+                      .toMutableList()
+              }
+
+              fun getHistory(): List<String> = historyList.toList()
+
+              fun recordCommand(cmd: String) {
+                  val trimmed = cmd.trim()
+                  if (trimmed.isEmpty() || trimmed.startsWith("!")) return
+                  if (historyList.lastOrNull() != trimmed) {
+                      historyList.add(trimmed)
+                      if (historyList.size > 200) historyList.removeAt(0)
+                      historyFile.writeText(historyList.joinToString("\n") + "\n")
+                  }
+              }
+
+              fun resolveHistoryShortcut(input: String): String? {
+                  val trimmed = input.trim()
+                  if (!trimmed.startsWith("!")) return null
+                  val token = trimmed.removePrefix("!").trim()
+                  if (token.equals("!", ignoreCase = true)) return historyList.lastOrNull()
+                  val idx = token.toIntOrNull() ?: return null
+                  return historyList.getOrNull(idx - 1)
+              }
+
+              suspend fun execute(rawInput: String): String {
+                  val input = rawInput.trim()
+                  if (input.isEmpty()) return ""
+
+                  val parts = input.split(Regex("\\s+"), limit = 2)
+                  val cmd = parts[0].lowercase()
+                  val arg = parts.getOrElse(1) { "" }.trim()
+
+                  return when (cmd) {
+                      "help" -> helpText()
+                      "ver" -> "tumax [Version 1.0.3] - Android CMD, Launcher & Tool Explorer"
+                      "pwd" -> workDir.absolutePath
+                      "dir", "ls" -> listFiles(workDir)
+                      "tools" -> listTools()
+                      "history" -> formatHistory(arg)
+                      "history-clear" -> clearHistory()
+                      "systeminfo" -> systemInfo()
+                      "type", "cat" -> readFile(arg)
+                      "del", "rm" -> deleteFile(arg)
+                      "echo" -> arg
+                      "open" -> openTarget(arg)
+                      "search" -> InternetSearch.searchWeb(arg)
+                      "search-tools" -> InternetSearch.searchGitHubTools(arg)
+                      "termux-tools" -> {
+                          val partsArg = arg.split(Regex("\\s+")).filter { it.isNotBlank() }
+                          val lastNum = partsArg.lastOrNull()?.toIntOrNull()
+                          val page = lastNum ?: 1
+                          val q = if (lastNum != null) partsArg.dropLast(1).joinToString(" ") else arg
+                          InternetSearch.searchTermuxTopic(q, page)
+                      }
+                      "curl" -> fetchUrl(arg)
+                      "wget", "download" -> downloadFile(arg, downloadsDir)
+                      "install-tool" -> installTool(arg)
+                      "sh" -> runShell(arg)
+                      else -> "Unknown command: $cmd. Type 'help' for available commands."
+                  }
+              }
+
+              private fun formatHistory(arg: String): String {
+                  if (historyList.isEmpty()) return "(history is empty)"
+                  val limit = arg.toIntOrNull()?.coerceAtLeast(1) ?: historyList.size
+                  val startIndex = (historyList.size - limit).coerceAtLeast(0)
+                  return buildString {
+                      appendLine("=== Command History ===")
+                      for (i in startIndex until historyList.size) {
+                          appendLine("${i + 1}: ${historyList[i]}")
+                      }
+                      appendLine("Tip: use '!<number>' or '!!' to re-run.")
+                  }.trimEnd()
+              }
+
+              private fun clearHistory(): String {
+                  historyList.clear()
+                  if (historyFile.exists()) historyFile.delete()
+                  return "History cleared."
+              }
+
+              private fun helpText() = """
+                  === tumax Commands ===
+                  System     : help | ver | pwd | dir | systeminfo | cls
+                  History    : history [n] | history-clear | !<n> | !!
+                  Files      : type <file> | del <file> | echo <text>
+                  Launch     : open <url|wifi>
+                  Search     : search <query> | search-tools <keyword> | termux-tools [query] [page]
+                  Web/Tools  : curl <url> | wget <url> [name] | install-tool <url> <name> | tools
+                  Shell      : sh <cmd>
+              """.trimIndent()
+
+              private fun systemInfo() = """
+                  Device     : ${Build.MANUFACTURER} ${Build.MODEL}
+                  Android    : ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})
+                  Arch       : ${Build.SUPPORTED_ABIS.joinToString(", ")}
+                  Patch      : ${Build.VERSION.SECURITY_PATCH}
+              """.trimIndent()
+
+              private fun listFiles(dir: File): String {
+                  val files = dir.listFiles().orEmpty().sortedBy { it.name }
+                  if (files.isEmpty()) return "(empty)"
+                  return files.joinToString("\n") { f ->
+                      if (f.isDirectory) "[DIR]  ${f.name}/" else "[FILE] ${f.name} (${f.length()} bytes)"
+                  }
+              }
+
+              private fun listTools(): String = buildString {
+                  appendLine("=== Installed Tools (bin/) ===")
+                  val bins = binDir.listFiles().orEmpty()
+                  if (bins.isEmpty()) appendLine("  (none) -> use: install-tool <url> <name>")
+                  else bins.forEach { appendLine("  ${it.name} (${it.length()} bytes)") }
+
+                  appendLine("=== Downloads (downloads/) ===")
+                  val dls = downloadsDir.listFiles().orEmpty()
+                  if (dls.isEmpty()) appendLine("  (none)")
+                  else dls.forEach { appendLine("  ${it.name} (${it.length()} bytes)") }
+              }.trimEnd()
+
+              private fun readFile(name: String): String {
+                  if (name.isBlank()) return "Usage: type <relative_path>"
+                  val file = File(workDir, name)
+                  if (!file.exists()) return "File not found: $name"
+                  return file.readText().take(8000)
+              }
+
+              private fun deleteFile(name: String): String {
+                  if (name.isBlank()) return "Usage: del <relative_path>"
+                  val file = File(workDir, name)
+                  return if (file.exists() && file.delete()) "Deleted: $name" else "Cannot delete: $name"
+              }
+
+              private fun openTarget(arg: String): String {
+                  return try {
+                      val intent = when {
+                          arg.equals("wifi", ignoreCase = true) -> Intent(Settings.ACTION_WIFI_SETTINGS)
+                          arg.startsWith("http://") || arg.startsWith("https://") ->
+                              Intent(Intent.ACTION_VIEW, Uri.parse(arg))
+                          else -> return "Usage: open <https://url | wifi>"
+                      }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      context.startActivity(intent)
+                      "Opened: $arg"
+                  } catch (e: Exception) {
+                      "Failed to open: ${e.message}"
+                  }
+              }
+
+              private suspend fun fetchUrl(urlStr: String): String = withContext(Dispatchers.IO) {
+                  if (urlStr.isBlank()) return@withContext "Usage: curl <url>"
+                  return@withContext try {
+                      val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                          connectTimeout = 10000
+                          readTimeout = 10000
+                          instanceFollowRedirects = true
+                      }
+                      val code = conn.responseCode
+                      val contentType = conn.contentType ?: "unknown"
+                      val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                          ?.bufferedReader()?.readText().orEmpty().take(3000)
+                      conn.disconnect()
+                      "HTTP $code ($contentType)\n---\n$body"
+                  } catch (e: Exception) {
+                      "curl error: ${e.message}"
+                  }
+              }
+
+              private suspend fun downloadFile(arg: String, targetDir: File): String = withContext(Dispatchers.IO) {
+                  val tokens = arg.split(Regex("\\s+"))
+                  if (tokens.isEmpty() || tokens[0].isBlank()) return@withContext "Usage: wget <url> [filename]"
+                  val urlStr = tokens[0]
+                  val fileName = tokens.getOrNull(1)?.takeIf { it.isNotBlank() }
+                      ?: urlStr.substringAfterLast('/').substringBefore('?').ifBlank { "downloaded_file" }
+                  return@withContext try {
+                      val outFile = File(targetDir, fileName)
+                      val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                          connectTimeout = 15000
+                          readTimeout = 15000
+                      }
+                      conn.inputStream.use { input -> outFile.outputStream().use { input.copyTo(it) } }
+                      conn.disconnect()
+                      "Saved: ${outFile.relativeTo(workDir).path} (${outFile.length()} bytes)"
+                  } catch (e: Exception) {
+                      "Download error: ${e.message}"
+                  }
+              }
+
+              private suspend fun installTool(arg: String): String {
+                  val tokens = arg.split(Regex("\\s+"))
+                  if (tokens.size < 2) return "Usage: install-tool <direct_url> <name>"
+                  val result = downloadFile("${tokens[0]} ${tokens[1]}", binDir)
+                  File(binDir, tokens[1]).takeIf { it.exists() }?.setExecutable(true)
+                  return result
+              }
+
+              private suspend fun runShell(cmd: String): String = withContext(Dispatchers.IO) {
+                  if (cmd.isBlank()) return@withContext "Usage: sh <command>"
+                  return@withContext try {
+                      val process = ProcessBuilder("sh", "-c", cmd)
+                          .directory(workDir)
+                          .redirectErrorStream(true)
+                          .start()
+                      val output = process.inputStream.bufferedReader().readText().take(4000)
+                      val code = process.waitFor()
+                      if (output.isBlank()) "Exit code: $code" else "$output\n(exit $code)"
+                  } catch (e: Exception) {
+                      "sh error: ${e.message}"
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/tumax/app/MainActivity.kt
+          package com.tumax.app
+
+          import android.os.Bundle
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.text.KeyboardActions
+          import androidx.compose.foundation.text.KeyboardOptions
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalClipboardManager
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.platform.LocalLayoutDirection
+          import androidx.compose.ui.text.AnnotatedString
+          import androidx.compose.ui.text.font.FontFamily
+          import androidx.compose.ui.text.input.ImeAction
+          import androidx.compose.ui.unit.LayoutDirection
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import kotlinx.coroutines.launch
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val engine = TerminalEngine(applicationContext)
+
+                  setContent {
+                      CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                          MaterialTheme(colorScheme = darkColorScheme()) {
+                              TerminalScreen(engine)
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun TerminalScreen(engine: TerminalEngine) {
+              val scope = rememberCoroutineScope()
+              val scrollState = rememberScrollState()
+              val clipboardManager = LocalClipboardManager.current
+              val context = LocalContext.current
+
+              var input by remember { mutableStateOf("") }
+              var historyCursor by remember { mutableIntStateOf(-1) }
+              var output by remember {
+                  mutableStateOf(
+                      "tumax [Version 1.0.3]\n" +
+                      "Type 'help' | 'history' | 'termux-tools'\n" +
+                      "=====================================================\n"
+                  )
+              }
+
+              fun moveHistory(delta: Int) {
+                  val list = engine.getHistory()
+                  if (list.isEmpty()) return
+                  val nextCursor = when {
+                      historyCursor == -1 && delta < 0 -> list.lastIndex
+                      historyCursor == -1 -> -1
+                      else -> (historyCursor + delta).coerceIn(-1, list.lastIndex)
+                  }
+                  historyCursor = nextCursor
+                  input = if (nextCursor in list.indices) list[nextCursor] else ""
+              }
+
+              fun submit() {
+                  val raw = input.trim()
+                  if (raw.isEmpty()) return
+                  input = ""
+                  historyCursor = -1
+
+                  val resolved = engine.resolveHistoryShortcut(raw)
+                  if (raw.startsWith("!") && resolved == null) {
+                      output += "\nC:\\tumax> $raw\nHistory entry not found.\n"
+                      return
+                  }
+                  val cmd = resolved ?: raw
+
+                  if (cmd.equals("cls", ignoreCase = true) || cmd.equals("clear", ignoreCase = true)) {
+                      output = ""
+                      return
+                  }
+
+                  engine.recordCommand(cmd)
+                  output += "\nC:\\tumax> $cmd\n"
+                  scope.launch {
+                      val result = engine.execute(cmd)
+                      if (result.isNotBlank()) output += "$result\n"
+                      scrollState.animateScrollTo(scrollState.maxValue)
+                  }
+              }
+
+              Column(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .background(Color(0xFF0D1117))
+                      .padding(12.dp)
+              ) {
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      horizontalArrangement = Arrangement.SpaceBetween
+                  ) {
+                      Row {
+                          OutlinedButton(onClick = { moveHistory(-1) }) {
+                              Text("Prev", fontFamily = FontFamily.Monospace)
+                          }
+                          Spacer(Modifier.width(6.dp))
+                          OutlinedButton(onClick = { moveHistory(1) }) {
+                              Text("Next", fontFamily = FontFamily.Monospace)
+                          }
+                      }
+                      Row {
+                          OutlinedButton(
+                              onClick = {
+                                  clipboardManager.setText(AnnotatedString(output))
+                                  Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                              }
+                          ) {
+                              Text("Copy", fontFamily = FontFamily.Monospace)
+                          }
+                          Spacer(Modifier.width(6.dp))
+                          OutlinedButton(onClick = { output = "" }) {
+                              Text("Clear", fontFamily = FontFamily.Monospace)
+                          }
+                      }
+                  }
+
+                  Spacer(Modifier.height(6.dp))
+
+                  Text(
+                      text = output,
+                      color = Color(0xFF58A6FF),
+                      fontFamily = FontFamily.Monospace,
+                      fontSize = 13.sp,
+                      modifier = Modifier
+                          .weight(1f)
+                          .fillMaxWidth()
+                          .verticalScroll(scrollState)
+                  )
+
+                  Spacer(Modifier.height(8.dp))
+
+                  Row(modifier = Modifier.fillMaxWidth()) {
+                      OutlinedTextField(
+                          value = input,
+                          onValueChange = {
+                              input = it
+                              historyCursor = -1
+                          },
+                          placeholder = { Text("Enter command...", fontFamily = FontFamily.Monospace) },
+                          singleLine = true,
+                          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                          keyboardActions = KeyboardActions(onSend = { submit() }),
+                          modifier = Modifier.weight(1f)
+                      )
+                      Spacer(Modifier.width(8.dp))
+                      Button(onClick = { submit() }) {
+                          Text("Run")
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Commit updated source files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/java/com/tumax/app/
+          if ! git diff --cached --quiet; then
+            git commit -m "Update tumax with history, Copy, LTR, and termux-tools [skip ci]"
+            git push origin main
+          else
+            echo "No changes to commit."
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
